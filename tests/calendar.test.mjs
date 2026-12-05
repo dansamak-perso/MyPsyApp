@@ -193,4 +193,65 @@ async function changeSeries(app, slotLabel, newDow, newTime) {
   t.check('S12 patient no longer paused', app.store().patients[0].paused === false);
 }
 
+// ---------- S13: move a weekly session from the CALENDAR: "only this week" vs "all coming weeks"
+async function openFromCalendar(app) {
+  await app.click(app.findAll('button', /יומן$/)[0], 'calendar');
+  await app.click(app.findAll('button', /שבוע הבא/)[0], 'next week');
+  const ev = [...app.window.document.querySelectorAll('div')].find((d) => d.style.position === 'absolute' && /דנה כהן/.test(d.textContent));
+  await app.click(ev, 'event');
+}
+{
+  const app = await start([ap(D(5)), ap(D(12)), ap(D(19))]); // Mondays 10:00
+  await openFromCalendar(app);
+  await app.setVal(app.window.document.querySelector('.modal input[type="time"]'), '11:00');
+  const only = app.findAll('.modal button', /^רק השבוע$/)[0];
+  t.check('S13 moving a weekly session asks "only this week / all weeks"', !!only && app.findAll('.modal button', /כל השבועות מעכשיו/).length === 1);
+  if (only) await app.click(only, 'only this week');
+  const list = mine(app);
+  t.check('S13 "only this week": this one at 11:00, the others unchanged', list.some((a) => a.date === D(5) && a.startTime === '11:00') && list.filter((a) => a.startTime === '10:00').length === 2);
+}
+{
+  const app = await start([ap(D(5)), ap(D(12)), ap(D(19))]);
+  await openFromCalendar(app);
+  await app.setVal(app.window.document.querySelector('.modal input[type="date"]'), D(6)); // Monday -> Tuesday
+  await app.setVal(app.window.document.querySelector('.modal input[type="time"]'), '11:00');
+  const all = app.findAll('.modal button', /כל השבועות מעכשיו/)[0];
+  if (all) await app.click(all, 'all weeks');
+  const list = mine(app);
+  t.check('S13 "all weeks": every coming session moves to Tuesday 11:00', [D(6), D(13), D(20)].every((d) => list.some((a) => a.date === d && a.startTime === '11:00')) && list.length === 3);
+}
+{
+  const app = await start([ap(D(5))]); // a one-off session: no question
+  await openFromCalendar(app);
+  await app.setVal(app.window.document.querySelector('.modal input[type="time"]'), '11:00');
+  t.check('S13 one-off session: plain save, no question', !app.findAll('.modal button', /רק השבוע/).length && app.findAll('.modal button', /^שמירה$/).length === 1);
+}
+
+// ---------- S14: active patient with nothing booked -> flagged, fixed in one gesture
+{
+  const app = await start([done(D(-15)), done(D(-8))]); // Tuesdays 10:00, nothing ahead
+  const h3 = app.findAll('h3', /תזכורות/)[0];
+  t.check('S14 active patient without a session ahead is flagged', /\(1\)/.test(h3?.textContent || '') && /אין פגישה ביומן/.test(app.txt()));
+  await app.click(app.findAll('button', /בואי נסדר את היום/)[0], 'flow');
+  await app.click(app.findAll('button', /לקבוע פגישה שבועית/)[0], 'book');
+  const date = app.window.document.querySelector('.modal input[type="date"]');
+  t.check('S14 proposes the usual slot (next Tuesday 10:00)', date?.value === D(6) && app.window.document.querySelector('.modal input[type="time"]')?.value === '10:00');
+  await app.click(app.findAll('.modal button', /קביעת הפגישות/)[0], 'go');
+  const fut = mine(app).filter((a) => a.date > D(0));
+  t.check('S14 12 weekly sessions booked', fut.length === 12 && fut.every((a) => new Date(a.date + 'T12:00:00').getDay() === 2));
+}
+{
+  const app = await start([done(D(-15)), done(D(-8))]);
+  await app.click(app.findAll('button', /בואי נסדר את היום/)[0], 'flow');
+  await app.click(app.findAll('.modal button', /בהפסקה בטיפול/)[0], 'pause from flow');
+  t.check('S14 "on pause" from the reminder pauses the patient', app.store().patients[0].paused === true);
+}
+{
+  const paused = { ...P, paused: true };
+  const app = await start([done(D(-8))], [paused]);
+  t.check('S14 a paused patient is not flagged', !/אין פגישה ביומן/.test(app.txt()));
+  const app2 = await start([done(D(-8)), ap(D(-1))]); // a past session still waits for confirmation
+  t.check('S14 not flagged while a session waits for confirmation', !/אין פגישה ביומן/.test(app2.txt()));
+}
+
 t.done();

@@ -113,7 +113,7 @@ const MONTH_NAMES = [
   "\u05D3\u05E6\u05DE\u05D1\u05E8",
 ];
 const METHODS = { cash: "\u05DE\u05D6\u05D5\u05DE\u05DF", card: "\u05D0\u05E9\u05E8\u05D0\u05D9", transfer: "\u05D4\u05E2\u05D1\u05E8\u05D4", bit: "\u05D1\u05D9\u05D8" };
-const APP_VERSION = "3.6";
+const APP_VERSION = "3.7";
 const TIME_START = 8;
 const TIME_END = 21;
 const PX_PER_HOUR = 64;
@@ -1192,25 +1192,50 @@ function App() {
     const p = patients.find((x) => x.id === id);
     if (!p) return;
     const today = todayISO();
+    const nowTime = /* @__PURE__ */ new Date().toTimeString().slice(0, 5);
     let nextAppts = appointments;
+    let patch = {};
     if (archived) {
-      const future = appointments.filter((a) => a.patientId === id && a.date > today && a.status === "scheduled");
+      // Ending treatment always clears the calendar ahead (one question, one gesture); the weekly slots are remembered
+      // so that "back to active treatment" can put them back.
+      const future = appointments.filter((a) => a.patientId === id && a.status === "scheduled" && (a.date > today || (a.date === today && a.startTime > nowTime)));
       const owed = appointments
         .filter((a) => a.patientId === id && isUnpaid(a))
         .reduce((s, a) => s + apptPrice(a, p), 0);
+      const slotCount = {};
+      future.forEach((a) => {
+        const k = new Date(a.date + "T00:00:00").getDay() + "|" + a.startTime;
+        slotCount[k] = (slotCount[k] || 0) + 1;
+      });
+      const resumeSlots = Object.entries(slotCount)
+        .filter(([, c]) => c >= 2)
+        .map(([k]) => ({ dow: Number(k.split("|")[0]), time: k.split("|")[1] }));
       const warn = [];
       if (owed > 0) warn.push(`\u05D9\u05EA\u05E8\u05D4 \u05E4\u05EA\u05D5\u05D7\u05D4 \u05E9\u05DC ${formatILS(owed)}`);
-      if (future.length) warn.push(`${future.length} \u05E4\u05D2\u05D9\u05E9\u05D5\u05EA \u05E2\u05EA\u05D9\u05D3\u05D9\u05D5\u05EA \u05D1\u05D9\u05D5\u05DE\u05DF`);
+      if (future.length) warn.push(`${future.length} פגישות עתידיות יוסרו מהיומן`);
       const head = `\u05DC\u05E1\u05D9\u05D9\u05DD \u05D0\u05EA \u05D4\u05D8\u05D9\u05E4\u05D5\u05DC \u05E9\u05DC ${p.name} \u05D5\u05DC\u05D4\u05E2\u05D1\u05D9\u05E8 \u05DC\u05D0\u05E8\u05DB\u05D9\u05D5\u05DF?`;
       const body = warn.length ? `\n\n\u05E9\u05D9\u05DE\u05D9 \u05DC\u05D1: ${warn.join(" \u00B7 ")}.` : "";
       const tail = `\n\n\u05DB\u05DC \u05D4\u05D4\u05D9\u05E1\u05D8\u05D5\u05E8\u05D9\u05D4 \u05E0\u05E9\u05DE\u05E8\u05EA \u05D5\u05E0\u05D9\u05EA\u05DF \u05DC\u05D4\u05D7\u05D6\u05D9\u05E8 \u05D1\u05DB\u05DC \u05E8\u05D2\u05E2.`;
       if (!window.confirm(head + body + tail)) return;
-      if (future.length && window.confirm(`\u05DC\u05D4\u05E1\u05D9\u05E8 \u05D2\u05DD \u05D0\u05EA ${future.length} \u05D4\u05E4\u05D2\u05D9\u05E9\u05D5\u05EA \u05D4\u05E2\u05EA\u05D9\u05D3\u05D9\u05D5\u05EA \u05DE\u05D4\u05D9\u05D5\u05DE\u05DF?`)) {
-        const ids = new Set(future.map((a) => a.id));
-        nextAppts = appointments.filter((a) => !ids.has(a.id));
+      const ids = new Set(future.map((a) => a.id));
+      nextAppts = appointments.filter((a) => !ids.has(a.id));
+      patch = { resumeSlots };
+    } else {
+      const slots = p.resumeSlots || [];
+      patch = { resumeSlots: void 0 };
+      if (slots.length && window.confirm(`להחזיר את הפגישות הקבועות של ${p.name}?\n${slots.map((x) => `יום ${DAY_NAMES[x.dow]} ${x.time}`).join(" \u00B7 ")} \u2014 ל-12 השבועות הבאים.`)) {
+        const t0 = /* @__PURE__ */ new Date(today + "T00:00:00");
+        const created = [];
+        slots.forEach((x) => {
+          let first = addDays(t0, (x.dow - t0.getDay() + 7) % 7);
+          if (isoDate(first) === today && x.time <= nowTime) first = addDays(first, 7);
+          for (let i = 0; i < 12; i++)
+            created.push({ id: uid(), patientId: id, date: isoDate(addDays(first, i * 7)), startTime: x.time, duration: 50, status: "scheduled", price: void 0, notes: "", paid: false });
+        });
+        if (confirmConflicts(findConflicts(created))) nextAppts = [...appointments, ...created];
       }
     }
-    const nextPatients = patients.map((x) => (x.id === id ? { ...x, archived, archivedAt: archived ? today : void 0 } : x));
+    const nextPatients = patients.map((x) => (x.id === id ? { ...x, ...patch, archived, archivedAt: archived ? today : void 0 } : x));
     persist({ ...data, patients: nextPatients, appointments: nextAppts });
     if (archived && selectedPatientId === id) setSelectedPatientId(null);
   }
@@ -1304,32 +1329,47 @@ function App() {
     persist({ ...data, appointments: appointments.map((a) => (idSet.has(a.id) ? { ...a, paid: true } : a)) });
   }
   function futureSeriesAppts(patientId, dow, time) {
+    // Only sessions still ahead: a session earlier today (already held, maybe not yet confirmed) is never part of a series change/delete.
     const today = todayISO();
+    const nowTime = /* @__PURE__ */ new Date().toTimeString().slice(0, 5);
     return appointments
-      .filter((a) => a.patientId === patientId && a.status === "scheduled" && a.date >= today && a.startTime === time && /* @__PURE__ */ new Date(a.date + "T00:00:00").getDay() === dow)
+      .filter((a) => a.patientId === patientId && a.status === "scheduled" && (a.date > today || (a.date === today && a.startTime > nowTime)) && a.startTime === time && /* @__PURE__ */ new Date(a.date + "T00:00:00").getDay() === dow)
       .sort((a, b) => a.date.localeCompare(b.date));
+  }
+  function lastSeriesAppt(patientId, dow, time) {
+    return appointments
+      .filter((a) => a.patientId === patientId && a.status !== "cancelled" && a.startTime === time && /* @__PURE__ */ new Date(a.date + "T00:00:00").getDay() === dow)
+      .reduce((m, a) => (!m || a.date > m.date ? a : m), null);
   }
   function deleteSeries(patientId, dow, time) {
     const ids = new Set(futureSeriesAppts(patientId, dow, time).map((a) => a.id));
     persist({ ...data, appointments: appointments.filter((a) => !ids.has(a.id)) });
   }
   function updateSeries(patientId, dow, time, newDow, newTime) {
+    // Each remaining session moves inside its own week (Sun-Sat): gaps, hand-moved weeks and the end date are kept.
+    // A session whose new slot would already be in the past stays where it is (no session squeezed or lost this week).
     const list = futureSeriesAppts(patientId, dow, time);
     if (!list.length) return;
-    const tmpl = list[0];
+    const today = todayISO();
+    const nowTime = /* @__PURE__ */ new Date().toTimeString().slice(0, 5);
     const ids = new Set(list.map((a) => a.id));
-    const t = /* @__PURE__ */ new Date(todayISO() + "T00:00:00");
-    const delta = (newDow - t.getDay() + 7) % 7;
-    const first = addDays(t, delta);
-    const created = list.map((a, i) => ({ ...tmpl, id: uid(), date: isoDate(addDays(first, i * 7)), startTime: newTime }));
-    if (!confirmConflicts(findConflicts(created, ids))) return;
-    persist({ ...data, appointments: [...appointments.filter((a) => !ids.has(a.id)), ...created] });
+    const moved = list.map((a) => {
+      const d = /* @__PURE__ */ new Date(a.date + "T00:00:00");
+      const nd = isoDate(addDays(d, newDow - d.getDay()));
+      if (nd < today || (nd === today && newTime <= nowTime)) return a;
+      return { ...a, date: nd, startTime: newTime };
+    });
+    if (!confirmConflicts(findConflicts(moved, ids))) return;
+    const byId = Object.fromEntries(moved.map((a) => [a.id, a]));
+    persist({ ...data, appointments: appointments.map((a) => (ids.has(a.id) ? byId[a.id] : a)) });
   }
   function renewSeries(patientId, dow, time, weeks = 12) {
-    const list = futureSeriesAppts(patientId, dow, time);
-    if (!list.length) return;
-    const last = list[list.length - 1];
-    const start = addDays(/* @__PURE__ */ new Date(last.date + "T00:00:00"), 7);
+    // Continue after the last session of the slot, even if it is the only one left or already passed.
+    const last = lastSeriesAppt(patientId, dow, time);
+    if (!last) return;
+    const today = todayISO();
+    let start = addDays(/* @__PURE__ */ new Date(last.date + "T00:00:00"), 7);
+    while (isoDate(start) < today) start = addDays(start, 7);
     const created = Array.from({ length: weeks }, (_, i) => ({ ...last, id: uid(), date: isoDate(addDays(start, i * 7)), paid: false, notes: "", voiceNote: null, status: "scheduled" }));
     if (!confirmConflicts(findConflicts(created))) return;
     persist({ ...data, appointments: [...appointments, ...created] });
@@ -1945,6 +1985,12 @@ function FocusFlow({ items, patientMap, onClose, onSetStatus, onDismiss, onMarkP
     setIdx((i) => i + 1);
     onSkipKind(kind);
   };
+  // After "came", ask for the summary right away (one gesture = one complete action), instead of a false "clean day".
+  const queueNote = (appt) => {
+    if (appt.notes || appt.voiceNote) return;
+    const it = { kind: "note", patientId: appt.patientId, appt: { ...appt, status: "completed" }, subtitle: `${formatHeDateShort(appt.date)} \u00B7 ${appt.startTime}` };
+    setQueue((q) => (q.some((x) => x.kind === "note" && x.appt.id === appt.id) ? q : [...q.slice(0, idx + 1), it, ...q.slice(idx + 1)]));
+  };
   const advance = (wasDone) => {
     if (wasDone) setDone((d) => d + 1);
     else setLater((l) => l + 1);
@@ -1963,6 +2009,7 @@ function FocusFlow({ items, patientMap, onClose, onSetStatus, onDismiss, onMarkP
   };
   return /* @__PURE__ */ React.createElement(Modal, { title: `${idx + 1} מתוך ${total}`, onClose }, /* @__PURE__ */ React.createElement("div", { style: { height: 5, background: "var(--color-border)", borderRadius: 999, marginBottom: 16, overflow: "hidden" } }, /* @__PURE__ */ React.createElement("div", { style: { height: "100%", width: `${idx / total * 100}%`, background: "var(--color-primary)", borderRadius: 999, transition: "width .25s" } })), /* @__PURE__ */ React.createElement("p", { style: { margin: "0 0 4px", fontSize: 13, color: "var(--color-ink-soft)", fontWeight: 700 } }, titles[item.kind]), /* @__PURE__ */ React.createElement("h3", { style: { margin: "0 0 4px", fontSize: 20 } }, p.name || "—"), /* @__PURE__ */ React.createElement("p", { style: { margin: "0 0 16px", fontSize: 14, color: "var(--color-ink-soft)" } }, item.subtitle), item.kind === "attendance" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("button", { className: "btn-primary", style: { ...bigBtn, background: "var(--color-sage)" }, onClick: () => {
     onSetStatus(item.appt.id, "completed");
+    queueNote(item.appt);
     advance(true);
   } }, "✔ הגיע/ה"), /* @__PURE__ */ React.createElement("button", { className: "btn-secondary", style: bigBtn, onClick: () => {
     onSetStatus(item.appt.id, "noshow");
@@ -1971,7 +2018,10 @@ function FocusFlow({ items, patientMap, onClose, onSetStatus, onDismiss, onMarkP
     appt: item.appt,
     today: todayISO(),
     onMove: (dt, tm, st) => {
-      if (onMoveAppt(item.appt.id, dt, tm, st)) advance(true);
+      if (onMoveAppt(item.appt.id, dt, tm, st)) {
+        if (st === "completed") queueNote({ ...item.appt, date: dt, startTime: tm || item.appt.startTime });
+        advance(true);
+      }
     },
     onCancel: () => setPickingDate(false),
   }), /* @__PURE__ */ React.createElement("button", { className: "btn-secondary", style: bigBtn, onClick: () => {
@@ -2021,18 +2071,26 @@ function Dashboard({ settings, onSetSetting, patients, appointments, payments, p
     .sort((a, b) => b.amount - a.amount);
   const weekAhead = isoDate(addDays(/* @__PURE__ */ new Date(today + "T00:00:00"), 7));
   const renewals = (() => {
+    // A weekly slot = same patient, weekday and time, seen at least twice over the last 4 weeks.
+    // Remind when its last session is within a week, even if only ONE session is left (or the last just passed
+    // and the patient has nothing else booked), so a series never ends silently.
+    const since = isoDate(addDays(/* @__PURE__ */ new Date(today + "T00:00:00"), -28));
+    const lastWeek = isoDate(addDays(/* @__PURE__ */ new Date(today + "T00:00:00"), -7));
+    const hasFuture = new Set(appointments.filter((a) => a.status === "scheduled" && a.date >= today).map((a) => a.patientId));
     const groups = {};
     appointments
-      .filter((a) => a.status === "scheduled" && a.date >= today && isActive(patientMap[a.patientId] || {}))
+      .filter((a) => a.status !== "cancelled" && a.date >= since && isActive(patientMap[a.patientId] || {}))
       .forEach((a) => {
         const dow = /* @__PURE__ */ new Date(a.date + "T00:00:00").getDay();
         const key = a.patientId + "|" + dow + "|" + a.startTime;
-        (groups[key] = groups[key] || { patientId: a.patientId, dow, time: a.startTime, appts: [] }).appts.push(a);
+        (groups[key] = groups[key] || { patientId: a.patientId, dow, time: a.startTime, appts: [], future: 0 }).appts.push(a);
+        if (a.status === "scheduled" && a.date >= today) groups[key].future++;
       });
     return Object.values(groups)
       .filter((g) => g.appts.length >= 2)
+      .filter((g) => g.future > 0 || !hasFuture.has(g.patientId))
       .map((g) => ({ ...g, last: g.appts.reduce((m, a) => (a.date > m ? a.date : m), g.appts[0].date) }))
-      .filter((g) => g.last <= weekAhead)
+      .filter((g) => g.last <= weekAhead && g.last >= lastWeek)
       .map((g) => ({ ...g, key: "renew:" + g.patientId + "|" + g.dow + "|" + g.time, sig: g.last }))
       .filter((g) => !isDismissed(dismissals, g.key, g.sig, today))
       .sort((a, b) => a.last.localeCompare(b.last));
@@ -4073,17 +4131,22 @@ function PatientModal({ initial, appointments = [], onClose, onSave, seriesApi }
   const [weekly, setWeekly] = useState({ enabled: false, dow: 0, time: "10:00", weeks: 12 });
   const weeklySlots = useMemo(() => {
     if (!initial.id) return [];
+    // Slot shown while at least one session is ahead and the slot was seen twice over the last 4 weeks
+    // (so the last remaining session of a series can still be changed or renewed).
     const today = todayISO();
+    const since = isoDate(addDays(/* @__PURE__ */ new Date(today + "T00:00:00"), -28));
     const groups = {};
     appointments
-      .filter((a) => a.patientId === initial.id && a.status === "scheduled" && a.date >= today)
+      .filter((a) => a.patientId === initial.id && a.status !== "cancelled" && a.date >= since)
       .forEach((a) => {
         const dow = /* @__PURE__ */ new Date(a.date + "T00:00:00").getDay();
         const key = dow + "|" + a.startTime;
-        (groups[key] = groups[key] || { dow, time: a.startTime, appts: [] }).appts.push(a);
+        const g = (groups[key] = groups[key] || { dow, time: a.startTime, appts: [], seen: 0 });
+        g.seen++;
+        if (a.status === "scheduled" && a.date >= today) g.appts.push(a);
       });
     return Object.values(groups)
-      .filter((g) => g.appts.length >= 2)
+      .filter((g) => g.appts.length >= 1 && g.seen >= 2)
       .map((g) => ({ ...g, appts: g.appts.sort((a, b) => a.date.localeCompare(b.date)) }))
       .sort((a, b) => a.dow - b.dow || a.time.localeCompare(b.time));
   }, [appointments, initial.id]);

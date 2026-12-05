@@ -23,7 +23,9 @@ window.localStorage.setItem('clinic_data_v1',JSON.stringify({schemaVersion:2,
   {id:'u1',patientId:'p2',date:day(45),startTime:'12:00',duration:50,status:'completed',paid:false,notes:'x'},
   {id:'u2',patientId:'p2',date:day(38),startTime:'12:00',duration:50,status:'completed',paid:false,notes:'x'},
   {id:'x1',patientId:'p2',date:day(30),startTime:'09:00',duration:50,status:'scheduled',paid:false},
-  {id:'x2',patientId:'p2',date:day(23),startTime:'09:00',duration:50,status:'noshow',paid:false}],
+  {id:'x2',patientId:'p2',date:day(23),startTime:'09:00',duration:50,status:'noshow',paid:false},
+  // v3.7: a future session, so p1 is not flagged as "active without a session in the calendar"
+  {id:'f1',patientId:'p1',date:day(-7),startTime:'11:00',duration:50,status:'scheduled',paid:false}],
  payments:[]}));
 window.React=React; window.ReactDOM=ReactDOMClient; global.React=React; global.ReactDOM=ReactDOMClient;
 const html=fs.readFileSync(new URL('../index.html', import.meta.url),'utf8');

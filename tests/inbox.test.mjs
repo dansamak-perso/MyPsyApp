@@ -2,6 +2,11 @@ import fs from 'fs';
 import { JSDOM } from 'jsdom';
 import React from 'react';
 import ReactDOMClient from 'react-dom/client';
+import { freezeDate } from './harness.mjs';
+// Frozen clock: the payment follow-up only appears when the confirmed session
+// falls in a previous month. With the real clock this test only passed on
+// days 1-4 of each month. 2nd of the month = the scenario it was written for.
+freezeDate(globalThis, '2026-10-02T12:00:00');
 const dom=new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>',{url:'https://example.com/',pretendToBeVisual:true});
 const {window}=dom; global.window=window; global.document=window.document;
 Object.defineProperty(global,'navigator',{value:window.navigator,configurable:true});

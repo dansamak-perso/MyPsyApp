@@ -10,10 +10,11 @@ export function makeDrive(initial) {
   return { content: initial ? JSON.stringify(initial) : '', version: initial ? 1 : 0, uploads: 0, fileId: 'F1' };
 }
 
-export async function boot({ local, drive, clientId = null, idb = null, rawLocal = null, htmlPath = new URL('../index.html', import.meta.url) }) {
+export async function boot({ local, drive, clientId = null, idb = null, rawLocal = null, now = null, htmlPath = new URL('../index.html', import.meta.url) }) {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://example.com/', pretendToBeVisual: true, runScripts: 'outside-only' });
   const { window } = dom;
   window.indexedDB = idb || new IDBFactory();
+  if (now) freezeDate(window, now);
   const g = globalThis;
   g.window = window;
   g.document = window.document;
@@ -106,5 +107,25 @@ export function reporter() {
 export const pad = (n) => String(n).padStart(2, '0');
 export const localDay = (offset = 0) => {
   const x = new Date(Date.now() + offset * 864e5);
+  return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+};
+
+// Freeze "now" inside a realm (jsdom window or Node global) so date-based
+// logic (reminders, month boundaries, weekdays) is deterministic.
+// iso is local time, e.g. '2026-12-09T18:00:00'. The clock stays fixed.
+export function freezeDate(realm, iso) {
+  const Real = realm.Date;
+  const t = new Real(iso).getTime();
+  class FrozenDate extends Real {
+    constructor(...a) { if (a.length) super(...a); else super(t); }
+    static now() { return t; }
+  }
+  realm.Date = FrozenDate;
+  return t;
+}
+// YYYY-MM-DD for a frozen base date + offset days (local).
+export const dayFrom = (iso, offset = 0) => {
+  const x = new Date(iso);
+  x.setDate(x.getDate() + offset);
   return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
 };

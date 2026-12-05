@@ -214,6 +214,9 @@ function noteOfTheDay(dstr) {
 function isActive(p) {
   return !p.archived;
 }
+function isPaused(p) {
+  return !!(p && p.paused && !p.archived);
+}
 function reminderSig(kind, payload) {
   return kind + ":" + payload;
 }
@@ -1235,9 +1238,49 @@ function App() {
         if (confirmConflicts(findConflicts(created))) nextAppts = [...appointments, ...created];
       }
     }
+    if (archived && p.paused) patch = { ...patch, paused: false, pausedAt: void 0, resumeSlots: (patch.resumeSlots || []).length ? patch.resumeSlots : p.resumeSlots };
     const nextPatients = patients.map((x) => (x.id === id ? { ...x, ...patch, archived, archivedAt: archived ? today : void 0 } : x));
     persist({ ...data, patients: nextPatients, appointments: nextAppts });
     if (archived && selectedPatientId === id) setSelectedPatientId(null);
+  }
+  function futureOf(id) {
+    const today = todayISO();
+    const nowTime = /* @__PURE__ */ new Date().toTimeString().slice(0, 5);
+    return appointments.filter((a) => a.patientId === id && a.status === "scheduled" && (a.date > today || (a.date === today && a.startTime > nowTime)));
+  }
+  // Pause: one tap, no date asked. Sessions ahead leave the calendar, renewal reminders stop; history, summaries
+  // and payments stay. The weekly slot is remembered only to pre-fill the resume form.
+  function pausePatient(id) {
+    const future = futureOf(id);
+    const count = {};
+    future.forEach((a) => {
+      const k = new Date(a.date + "T00:00:00").getDay() + "|" + a.startTime;
+      count[k] = (count[k] || 0) + 1;
+    });
+    const best = Object.entries(count).sort((x, y) => y[1] - x[1])[0];
+    const resumeSlots = best ? [{ dow: Number(best[0].split("|")[0]), time: best[0].split("|")[1] }] : [];
+    const ids = new Set(future.map((a) => a.id));
+    persist({
+      ...data,
+      patients: patients.map((x) => (x.id === id ? { ...x, paused: true, pausedAt: todayISO(), resumeSlots } : x)),
+      appointments: appointments.filter((a) => !ids.has(a.id)),
+    });
+  }
+  // Resume: start date + one weekly slot -> 12 weekly sessions from the first matching day on/after the date.
+  function resumePatient(id, startDate, dow, time, weeks = 12) {
+    const today = todayISO();
+    const nowTime = /* @__PURE__ */ new Date().toTimeString().slice(0, 5);
+    const s0 = /* @__PURE__ */ new Date((startDate < today ? today : startDate) + "T00:00:00");
+    let first = addDays(s0, (dow - s0.getDay() + 7) % 7);
+    if (isoDate(first) === today && time <= nowTime) first = addDays(first, 7);
+    const created = Array.from({ length: weeks }, (_, i) => ({ id: uid(), patientId: id, date: isoDate(addDays(first, i * 7)), startTime: time, duration: 50, status: "scheduled", price: void 0, notes: "", paid: false }));
+    if (!confirmConflicts(findConflicts(created))) return false;
+    persist({
+      ...data,
+      patients: patients.map((x) => (x.id === id ? { ...x, paused: false, pausedAt: void 0, resumeSlots: void 0 } : x)),
+      appointments: [...appointments, ...created],
+    });
+    return true;
   }
   function deletePatient(id) {
     persist({ ...data, patients: patients.filter((p) => p.id !== id), appointments: appointments.filter((a) => a.patientId !== id), payments: payments.filter((p) => p.patientId !== id) });
@@ -1708,6 +1751,8 @@ function App() {
               onSetStatus: setApptStatus,
               onEditAppt: (a) => setApptModal(a),
               onSetArchived: setPatientArchived,
+              onPause: pausePatient,
+              onResume: resumePatient,
             })
           : view === "calendar"
             ? /* @__PURE__ */ React.createElement(CalendarView, {
@@ -1857,6 +1902,35 @@ const LOVE_NOTES = [
   "יהיה יום טוב. ואם לא — נהפוך אותו לטוב ביחד 🤝",
   "מגיע לך הכול, ואני עוד עובד על זה 💍",
 ];
+function ResumePicker({ patient, onResume, onCancel }) {
+  const today = todayISO();
+  const slot = (patient.resumeSlots || [])[0];
+  const t0 = /* @__PURE__ */ new Date(today + "T00:00:00");
+  const proposed = slot ? isoDate(addDays(t0, ((slot.dow - t0.getDay() + 7) % 7) || 7)) : isoDate(addDays(t0, 1));
+  const [date, setDate] = React.useState(proposed);
+  const [dow, setDow] = React.useState(slot ? slot.dow : new Date(proposed + "T00:00:00").getDay());
+  const [time, setTime] = React.useState(slot ? slot.time : "10:00");
+  const inp = { padding: "10px 11px", borderRadius: 9, border: "1.5px solid var(--color-border)", fontSize: 15, fontFamily: "var(--font-body)" };
+  const onDate = (v) => {
+    setDate(v);
+    if (v) setDow(new Date(v + "T00:00:00").getDay());
+  };
+  return /* @__PURE__ */ React.createElement(
+    "div",
+    { className: "card", style: { padding: 16, marginBottom: 14, border: "1.5px solid var(--color-primary)" } },
+    /* @__PURE__ */ React.createElement("p", { style: { margin: "0 0 10px", fontSize: 14.5, fontWeight: 700 } }, "חזרה לטיפול: מאיזה תאריך, ובאיזה יום ושעה כל שבוע?"),
+    /* @__PURE__ */ React.createElement(
+      "div",
+      { style: { display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 } },
+      /* @__PURE__ */ React.createElement("input", { type: "date", value: date, min: today, onChange: (e) => onDate(e.target.value), style: { ...inp, flex: 1, minWidth: 140 } }),
+      /* @__PURE__ */ React.createElement("select", { value: dow, onChange: (e) => setDow(Number(e.target.value)), style: inp }, DAY_NAMES.map((d, i) => /* @__PURE__ */ React.createElement("option", { key: i, value: i }, "יום ", d))),
+      /* @__PURE__ */ React.createElement("input", { type: "time", value: time, onChange: (e) => setTime(e.target.value), style: { ...inp, width: 118 } }),
+    ),
+    /* @__PURE__ */ React.createElement("p", { style: { margin: "0 0 10px", fontSize: 13, color: "var(--color-ink-soft)" } }, "ייקבעו 12 פגישות שבועיות. תמיד אפשר לשנות אחר כך."),
+    /* @__PURE__ */ React.createElement("button", { className: "btn-primary", style: { width: "100%", justifyContent: "center", padding: 13, fontSize: 15.5, marginBottom: 8 }, disabled: !date || !time, onClick: () => onResume(date, Number(dow), time) }, "▶ חידוש הטיפול"),
+    /* @__PURE__ */ React.createElement("button", { className: "btn-ghost", style: { width: "100%", justifyContent: "center", padding: 9, fontSize: 13.5, color: "var(--color-ink-soft)", fontWeight: 600 }, onClick: onCancel }, "ביטול"),
+  );
+}
 function MoveApptPicker({ appt, today, onMove, onCancel }) {
   const [date, setDate] = React.useState(appt.date);
   const [time, setTime] = React.useState(appt.startTime);
@@ -2079,7 +2153,7 @@ function Dashboard({ settings, onSetSetting, patients, appointments, payments, p
     const hasFuture = new Set(appointments.filter((a) => a.status === "scheduled" && a.date >= today).map((a) => a.patientId));
     const groups = {};
     appointments
-      .filter((a) => a.status !== "cancelled" && a.date >= since && isActive(patientMap[a.patientId] || {}))
+      .filter((a) => a.status !== "cancelled" && a.date >= since && isActive(patientMap[a.patientId] || {}) && !isPaused(patientMap[a.patientId]))
       .forEach((a) => {
         const dow = /* @__PURE__ */ new Date(a.date + "T00:00:00").getDay();
         const key = a.patientId + "|" + dow + "|" + a.startTime;
@@ -2986,8 +3060,12 @@ function PatientsView({
   onSetStatus,
   onEditAppt,
   onSetArchived,
+  onPause,
+  onResume,
 }) {
   const [selApptIds, setSelApptIds] = useState([]);
+  const [resuming, setResuming] = useState(false);
+  useEffect(() => setResuming(false), [selectedPatientId]);
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [playingId, setPlayingId] = useState(null);
   const audioRef = useRef(null);
@@ -3059,6 +3137,20 @@ function PatientsView({
           },
           `\u{1F4E6} \u05D4\u05D8\u05D9\u05E4\u05D5\u05DC \u05D4\u05E1\u05EA\u05D9\u05D9\u05DD${selected.archivedAt ? " \u05D1-" + formatHeDateShort(selected.archivedAt) : ""}. \u05D4\u05DB\u05E8\u05D8\u05D9\u05E1 \u05E9\u05DE\u05D5\u05E8 \u05D1\u05D0\u05E8\u05DB\u05D9\u05D5\u05DF \u05D5\u05DC\u05D0 \u05DE\u05D5\u05E4\u05D9\u05E2 \u05D1\u05E8\u05E9\u05D9\u05DE\u05D4 \u05D4\u05E4\u05E2\u05D9\u05DC\u05D4.`,
         ),
+      isPaused(selected) &&
+        /* @__PURE__ */ React.createElement(
+          "div",
+          { style: { marginBottom: 14, padding: "11px 14px", borderRadius: 11, background: "var(--color-gold-soft)", fontSize: 13.5, fontWeight: 600 } },
+          `⏸ בהפסקה${selected.pausedAt ? " מ-" + formatHeDateShort(selected.pausedAt) : ""}. אין פגישות ביומן ואין תזכורות חידוש. ההיסטוריה, הסיכומים והתשלומים נשמרים.`,
+        ),
+      isPaused(selected) && resuming &&
+        /* @__PURE__ */ React.createElement(ResumePicker, {
+          patient: selected,
+          onResume: (dt, dow, tm) => {
+            if (onResume(selected.id, dt, dow, tm)) setResuming(false);
+          },
+          onCancel: () => setResuming(false),
+        }),
       /* @__PURE__ */ React.createElement(
         "div",
         { className: "card", style: { padding: 24, marginBottom: 20 } },
@@ -3110,6 +3202,18 @@ function PatientsView({
                 isActive(selected) ? "\u05DE\u05D7\u05D9\u05E7\u05D4" : "\u05DE\u05D7\u05D9\u05E7\u05D4 \u05DC\u05E6\u05DE\u05D9\u05EA\u05D5\u05EA",
               ),
           ),
+          isActive(selected) && !isPaused(selected) &&
+            /* @__PURE__ */ React.createElement(
+              "button",
+              { className: "btn-secondary", style: { marginTop: 10 }, onClick: () => onPause(selected.id) },
+              "⏸ הפסקה בטיפול",
+            ),
+          isPaused(selected) && !resuming &&
+            /* @__PURE__ */ React.createElement(
+              "button",
+              { className: "btn-primary", style: { marginTop: 10 }, onClick: () => setResuming(true) },
+              "▶ חזרה לטיפול",
+            ),
           /* @__PURE__ */ React.createElement(
             "button",
             {
@@ -3473,6 +3577,7 @@ function PatientsView({
                   "div",
                   { style: { marginTop: 6, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" } },
                   /* @__PURE__ */ React.createElement(PayerBadge, { patient: p }),
+                  isPaused(p) && /* @__PURE__ */ React.createElement("span", { className: "badge", style: { background: "var(--color-gold-soft)", color: "var(--color-ink)" } }, "⏸ בהפסקה"),
                   !isActive(p) &&
                     /* @__PURE__ */ React.createElement(
                       "span",

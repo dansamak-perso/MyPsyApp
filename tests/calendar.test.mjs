@@ -151,4 +151,46 @@ async function changeSeries(app, slotLabel, newDow, newTime) {
   t.check('S10 reactivation restores the Monday 10:00 sessions', fut.length >= 2 && fut.every((a) => new Date(a.date + 'T12:00:00').getDay() === 1 && a.startTime === '10:00'));
 }
 
+// ---------- S11: pause = one tap: calendar cleared, no renewal reminder, history kept
+{
+  const app = await start([done(D(-9)), done(D(-2)), ap(D(5)), ap(D(12)), ap(D(19))]); // Mondays
+  await app.click(app.findAll('button', /מטופלים$/)[0], 'patients');
+  await app.click(app.findAll('h3', /דנה כהן/)[0]?.closest('.card'), 'open');
+  const pauseBtn = app.findAll('button', /הפסקה בטיפול/)[0];
+  t.check('S11 pause button on the patient card', !!pauseBtn);
+  if (pauseBtn) await app.click(pauseBtn, 'pause');
+  const list = mine(app);
+  t.check('S11 no future session left after pause', !list.some((a) => a.date > D(0)));
+  t.check('S11 past sessions kept', list.filter((a) => a.date < D(0)).length === 2);
+  t.check('S11 patient marked paused, still in the active list', app.store().patients[0].paused === true && !app.store().patients[0].archived);
+  t.check('S11 paused banner shown', /בהפסקה/.test(app.txt()));
+  await app.click(app.findAll('button', /דשבורד|בית|לוח בקרה|ראשי/)[0] || app.window.document.querySelector('.nav-btn'), 'home');
+  const h3 = app.findAll('h3', /תזכורות/)[0];
+  t.check('S11 no renewal reminder for a paused patient', !!h3 && !/\(\d+\)/.test(h3.textContent));
+}
+
+// ---------- S12: resume = proposed date (editable) + new weekly slot
+{
+  const app = await start([done(D(-9)), done(D(-2)), ap(D(5)), ap(D(12))]); // Mondays 10:00
+  await app.click(app.findAll('button', /מטופלים$/)[0], 'patients');
+  await app.click(app.findAll('h3', /דנה כהן/)[0]?.closest('.card'), 'open');
+  const pauseBtn = app.findAll('button', /הפסקה בטיפול/)[0];
+  if (pauseBtn) await app.click(pauseBtn, 'pause');
+  const resumeBtn = app.findAll('button', /חזרה לטיפול$/)[0];
+  t.check('S12 resume button on a paused patient', !!resumeBtn);
+  if (resumeBtn) {
+    await app.click(resumeBtn, 'resume');
+    const date = app.window.document.querySelector('input[type="date"]');
+    t.check('S12 date proposed = next Monday (former slot)', date && date.value === D(5));
+    await app.setVal(date, D(12));
+    const sel = app.window.document.querySelector('select');
+    await app.setVal(sel, '2'); // Tuesday
+    await app.setVal(app.window.document.querySelector('input[type="time"]'), '11:00');
+    await app.click(app.findAll('button', /חידוש הטיפול/)[0], 'go');
+  }
+  const fut = mine(app).filter((a) => a.date > D(0));
+  t.check('S12 12 weekly Tuesday 11:00 sessions from the chosen date', fut.length === 12 && fut.every((a) => a.startTime === '11:00' && new Date(a.date + 'T12:00:00').getDay() === 2) && fut.sort((a, b) => a.date.localeCompare(b.date))[0].date === D(13));
+  t.check('S12 patient no longer paused', app.store().patients[0].paused === false);
+}
+
 t.done();
